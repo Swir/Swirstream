@@ -10,7 +10,7 @@ namespace SwirStreamAI;
 public enum SourceCandidateKind { PortalCandidate, PublicPlaylist, DirectStream, ProviderPage }
 public record SourceCandidate(string Id,SourceCandidateKind Kind,string Url,string Title,string EvidenceUrl,
     DateTimeOffset CheckedAt,DateTimeOffset? ModifiedAt,string EvidenceSha256,string Status,string Country="",
-    int ChannelCount=0,int MatchingChannels=0,bool RequiresDrm=false)
+    int ChannelCount=0,int MatchingChannels=0,bool RequiresDrm=false, string MediaType="")
 {
     public bool Stale=>DateTimeOffset.UtcNow-CheckedAt>TimeSpan.FromDays(7);
     public string KindLabel=>Kind switch{SourceCandidateKind.PortalCandidate=>"Portal MAC",SourceCandidateKind.PublicPlaylist=>"Playlista M3U",SourceCandidateKind.DirectStream=>"Adres transmisji",_=>"Strona źródłowa"};
@@ -65,8 +65,8 @@ public static class SourceExplorerRules
         title=Regex.Replace(title,"<[^>]*>|\\s+"," ").Trim();
         return title.Length==0||SensitiveText(title)?new Uri(doc.Url).Host:title[..Math.Min(140,title.Length)];
     }
-    public static bool MediaPath(string url)=>Regex.IsMatch(new Uri(url).AbsolutePath,@"\.(?:m3u8|mpd|mp3|aac|ogg|mp4|ts)$",RegexOptions.IgnoreCase);
-    public static bool PlaylistPath(string url)=>Regex.IsMatch(new Uri(url).AbsolutePath,@"\.m3u8?$",RegexOptions.IgnoreCase);
+    public static bool MediaPath(string url)=>PublishedMedia.DirectFile(url)||Regex.IsMatch(new Uri(url).AbsolutePath,@"\.(?:m3u8|mpd)$",RegexOptions.IgnoreCase);
+    public static bool PlaylistPath(string url)=>PublishedMedia.PlsFile(url)||Regex.IsMatch(new Uri(url).AbsolutePath,@"\.m3u8?$",RegexOptions.IgnoreCase);
     public static bool ClientPage(string url)=>ClientPath.IsMatch(new Uri(url).AbsolutePath);
     public static bool ProtectedHls(string body)=>Regex.Matches(body,@"(?im)^#EXT-X-(?:SESSION-)?KEY:[^\r\n]*").Any(m=>
         Regex.IsMatch(m.Value,@"METHOD\s*=\s*[\""']?SAMPLE-AES",RegexOptions.IgnoreCase)||
@@ -121,7 +121,7 @@ public sealed class SourceExplorer
 {
     public const int MaxQueries=6,MaxPages=20,MaxDepth=2,MaxResults=100,Seconds=90;
     readonly Func<string,CancellationToken,Task<WebDocument>> fetch;
-    public SourceExplorer(Func<string,CancellationToken,Task<WebDocument>>? fetch=null)=>this.fetch=fetch??((url,ct)=>PublicWeb.FetchChecked(url,ct,SourceExplorerRules.AllowedUrl));
+    public SourceExplorer(Func<string,CancellationToken,Task<WebDocument>>? fetch=null)=>this.fetch=fetch??((url,ct)=>PublicWeb.FetchChecked(url,ct,SourceExplorerRules.AllowedUrl,PublicWeb.FetchMediaMetadata));
     public Task<SourceExplorerResult> Analyze(string url,string[] countries,IReadOnlyList<Station> directory,CancellationToken ct,Action<string>? progress=null)
     {
         url=XtreamLink.Clean(url);if(!SourceExplorerRules.SafeManualPage(url))throw new InvalidDataException("To nie jest publiczna strona do analizy. Własne konta, tokeny i portale z MAC dodaj przez Wklej link.");
@@ -140,18 +140,18 @@ public sealed class SourceExplorer
         void Queue(string url,string origin,int depth){if(depth<=MaxDepth&&queued.Count<200&&SourceExplorerRules.AllowedUrl(url)&&queued.Add(SourceExplorerRules.Canonical(url))){if(depth>0&&(SourceExplorerRules.MediaPath(url)||SourceExplorerRules.PlaylistPath(url)||SourceExplorerRules.ClientPage(url)))queue.AddFirst((url,origin,depth));else queue.AddLast((url,origin,depth));}}
         var countryIndex=directory.Select(s=>(Station:s,Url:Uri.TryCreate(s.Homepage.Length>0?s.Homepage:s.Url,UriKind.Absolute,out var u)?u:null)).Where(x=>x.Url!=null&&x.Station.Country.Length==2).GroupBy(x=>x.Url!.Host).ToDictionary(g=>g.Key,g=>{var codes=g.Select(x=>x.Station.Country).Distinct().Take(2).ToArray();return codes.Length==1?codes[0]:"";});
         string Country(string url)=>countryIndex.GetValueOrDefault(new Uri(url).Host,"");
-        void Add(SourceCandidateKind kind,WebDocument doc,string origin,string status,int count=0,int matches=0,bool drm=false,string? title=null,string? country=null)
+        void Add(SourceCandidateKind kind,WebDocument doc,string origin,string status,int count=0,int matches=0,bool drm=false,string? title=null,string? country=null,string mediaType="")
         {
             if(candidates.Count>=MaxResults||!SourceExplorerRules.AllowedUrl(doc.Url)||!SourceExplorerRules.AllowedUrl(origin))return;
-            string label=title??SourceExplorerRules.Title(doc);if(SourceExplorerRules.SensitiveText(label))label=new Uri(doc.Url).Host;
-            var item=new SourceCandidate(SourceExplorerRules.Id(doc.Url),kind,SourceExplorerRules.Canonical(doc.Url),label,origin,DateTimeOffset.UtcNow,doc.Modified,SourceExplorerRules.Digest(doc.Body),status,country??Country(doc.Url),count,matches,drm);
+            string label=title??SourceExplorerRules.Title(doc);label=label[..Math.Min(140,label.Length)];if(SourceExplorerRules.SensitiveText(label))label=new Uri(doc.Url).Host;
+            var item=new SourceCandidate(SourceExplorerRules.Id(doc.Url),kind,SourceExplorerRules.Canonical(doc.Url),label,origin,DateTimeOffset.UtcNow,doc.Modified,SourceExplorerRules.Digest(doc.Body),status,country??Country(doc.Url),count,matches,drm,mediaType);
             candidates[item.Id]=item;
         }
         if(initial!=null)Queue(initial,initial,0);
         else
         {
             string region=string.Join(' ',countries.Take(3));
-            var queries=new[]{query+" official IPTV provider Stalker Ministra portal "+region,query+" public TV playlist M3U "+region,query+" official television live stream "+region,query+" operator portal telewizja na żywo "+region,query+" IPTV published playlist channels "+region,query+" Ministra television provider official "+region};
+            var queries=new[]{query+" official TV radio live stream "+region,query+" public playlist M3U PLS "+region,query+" official IPTV provider Stalker Ministra portal "+region,query+" operator portal telewizja na żywo "+region,query+" IPTV published playlist channels "+region,query+" Ministra television provider official "+region};
             using var searchBudget=CancellationTokenSource.CreateLinkedTokenSource(token);searchBudget.CancelAfter(TimeSpan.FromSeconds(25));bool bing=true,duck=true;int searchRequests=0;
             for(int i=0;i<queries.Length&&!searchBudget.IsCancellationRequested&&searchRequests<MaxQueries;i++)
             {
@@ -181,13 +181,24 @@ public sealed class SourceExplorer
                 var doc=await fetch(item.Url,token);ct.ThrowIfCancellationRequested();
                 if(!SourceExplorerRules.AllowedUrl(doc.Url)||doc.Modified>DateTimeOffset.UtcNow.AddMinutes(10)){skipped++;continue;}
                 string body=doc.Body.TrimStart('\uFEFF',' ','\r','\n');
+                if (PublishedMedia.BinaryMedia(doc.ContentType))
+                {
+                    Add(SourceCandidateKind.DirectStream,doc,item.Origin,"Serwer podaje format "+doc.ContentType+". Odtwarzanie do sprawdzenia.",title:new Uri(doc.Url).Host,mediaType:doc.ContentType);
+                    continue;
+                }
+                if (body.StartsWith("[playlist]",StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var hit in PublishedMedia.PlsEntries(doc))
+                        Add(SourceCandidateKind.DirectStream,doc with { Url=hit.Url },doc.Url,"Adres z playlisty radiowej PLS. Odtwarzanie do sprawdzenia.",title:hit.Title,mediaType:"audio/unknown");
+                    continue;
+                }
                 if(body.StartsWith("#EXTM3U",StringComparison.OrdinalIgnoreCase))
                 {
                     if(M3u.IsHls(body))
                     {
                         if(PublicPlaylistPrivacy.ContainsCredentials(body)){skipped++;continue;}
                         bool drm=SourceExplorerRules.ProtectedHls(body);
-                        Add(SourceCandidateKind.DirectStream,doc,item.Origin,drm?"Manifest HLS z ochroną; wymaga zgodnej konfiguracji DRM. Nie sprawdzono odtwarzania.":"Odczytano manifest HLS. Odtwarzanie niepotwierdzone.",drm:drm,title:new Uri(doc.Url).Host+" • HLS");
+                        Add(SourceCandidateKind.DirectStream,doc,item.Origin,drm?"Manifest HLS z ochroną; wymaga zgodnej konfiguracji DRM. Nie sprawdzono odtwarzania.":"Odczytano manifest HLS. Odtwarzanie niepotwierdzone.",drm:drm,title:new Uri(doc.Url).Host+" • HLS",mediaType:"application/x-mpegURL");
                     }
                     else
                     {
@@ -201,17 +212,19 @@ public sealed class SourceExplorer
                     if(PublicPlaylistPrivacy.ContainsCredentials(body)){skipped++;continue;}
                     using var reader=XmlReader.Create(new StringReader(body),new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=12_000_000});var xml=XDocument.Load(reader);
                     if(xml.Root?.Name.LocalName=="MPD")
-                    {bool drm=xml.Descendants().Any(x=>x.Name.LocalName=="ContentProtection");Add(SourceCandidateKind.DirectStream,doc,item.Origin,drm?"Manifest DASH z DRM. Wymagana obsługiwana własna licencja; odtwarzanie niepotwierdzone.":"Odczytano manifest DASH. Odtwarzanie niepotwierdzone.",drm:drm,title:new Uri(doc.Url).Host+" • DASH");continue;}
+                    {bool drm=xml.Descendants().Any(x=>x.Name.LocalName=="ContentProtection");Add(SourceCandidateKind.DirectStream,doc,item.Origin,drm?"Manifest DASH z DRM. Wymagana obsługiwana własna licencja; odtwarzanie niepotwierdzone.":"Odczytano manifest DASH. Odtwarzanie niepotwierdzone.",drm:drm,title:new Uri(doc.Url).Host+" • DASH",mediaType:"application/dash+xml");continue;}
                 }
                 if(!Regex.IsMatch(body,@"<(?:html|head|body|title|a|script)\b",RegexOptions.IgnoreCase)){Log("Pominięto format",doc.Url,"Brak publicznej strony lub rozpoznanej playlisty.");continue;}
                 if(SourceExplorerRules.SensitiveText(SourceExplorerRules.VisibleText(body))){skipped++;Log("Pominięto stronę","","Strona zawierała informacje przypominające dane dostępu; nie zapisano jej treści ani linków.");continue;}
                 bool portal=SourceExplorerRules.PortalClient(doc);
                 Add(portal?SourceCandidateKind.PortalCandidate:SourceCandidateKind.ProviderPage,doc,item.Origin,portal?"Rozpoznano stronę klienta Stalker/Ministra. Wymagany Twój przypisany MAC; kanałów i konta nie sprawdzono.":"Odczytano stronę źródłową. Nie potwierdzono operatora ani transmisji.");
                 if(portal)continue; // Do not navigate portal controls or any script/API.
-                foreach(string link in SourceExplorerRules.Links(doc))
+                var playerLinks=PublishedMedia.PlayerLinks(doc);
+                foreach (string url in playerLinks.Where(url=>!PublishedMedia.DirectFile(url))) Queue(url,doc.Url,item.Depth+1);
+                foreach(string link in SourceExplorerRules.Links(doc).Concat(playerLinks).Distinct())
                 {
-                    if(Regex.IsMatch(new Uri(link).AbsolutePath,@"\.(?:mp3|aac|ogg|mp4|ts)$",RegexOptions.IgnoreCase))
-                        Add(SourceCandidateKind.DirectStream,new(link,doc.Body,doc.ContentType,doc.Modified),doc.Url,"Publiczny odnośnik do mediów. Adres i odtwarzanie nie zostały sprawdzone.",title:new Uri(link).Host+" • "+Path.GetFileName(new Uri(link).AbsolutePath));
+                    if(PublishedMedia.DirectFile(link))
+                        Add(SourceCandidateKind.DirectStream,new(link,doc.Body,doc.ContentType,doc.Modified),doc.Url,"Publiczny odnośnik do mediów. Adres i odtwarzanie nie zostały sprawdzone.",title:new Uri(link).Host+" • "+Path.GetFileName(new Uri(link).AbsolutePath),mediaType:PublishedMedia.FileKind(link));
                     else if(new Uri(link).Host==new Uri(doc.Url).Host||SourceExplorerRules.PlaylistPath(link)||SourceExplorerRules.MediaPath(link)||PortalAddress.ExplicitClient(link))Queue(link,doc.Url,item.Depth+1);
                 }
             }

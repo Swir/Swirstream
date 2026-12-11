@@ -1,4 +1,4 @@
-SWIRSTREAM AI 0.12.0 — by Swir
+SWIRSTREAM AI 0.12.2 — by Swir
 Windows 11 x64
 
 URUCHOMIENIE
@@ -7,7 +7,9 @@ URUCHOMIENIE
 3. Wybierz kraje i wyszukaj publiczne kanały albo dodaj własne źródło.
 4. Kanał uruchamiaj w programie. Sama obecność na liście nie potwierdza obrazu.
 
-WYDANIE 0.12.0
+WYDANIE 0.12.2
+Głębokie szukanie sprawdza dodatkowe strony i adresy transmisji z Wikidanych oraz zewnętrzne odtwarzacze wskazane nazwą stacji przez nadawcę.
+Deep Search rozpoznaje adresy HLS i DASH podane w odtwarzaczach stron i metadanych Open Graph. Eksplorator WWW czyta radiowe PLS. Wybierz znalezioną transmisję i kliknij Odtwórz.
 Deep Search korzysta również z TDTChannels i Kodinerds. Import M3U / Dreambox odczytuje adresy IPTV z bukietów. Po otwarciu głównego okna program sprawdza wydania na GitHubie. Przycisk Aktualizacje programu pozwala powtórzyć sprawdzenie.
 
 JĘZYK I REGION W 0.11.0

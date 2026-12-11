@@ -63,7 +63,12 @@ public final class CatalogRepository {
     private volatile Set<String> savedCountries=new LinkedHashSet<>();
     private volatile boolean savedRadio,savedMixed;
     private volatile RankingConfig rankingConfig=new RankingConfig("default",null);
-    public CatalogRepository(Context context){this(new File(context.getFilesDir(),"catalog"),PublicHttp.FETCHER,true);}
+    private final BroadcastIndex broadcastIndex=new BroadcastIndex();
+    private PublicHttp.Fetcher broadcastTransport;
+    public CatalogRepository(Context context){
+        this(new File(context.getFilesDir(),"catalog"),PublicHttp.FETCHER,true);
+        broadcastTransport=new SourceExplorerHttp(context);
+    }
     CatalogRepository(File folder,PublicHttp.Fetcher fetcher){this(folder,fetcher,false);}
     private CatalogRepository(File folder,PublicHttp.Fetcher fetcher,boolean discoverNetworkServers){this.folder=folder;this.feeds=new File(folder,"feeds");this.found=new File(folder,"found-playlists");this.fetcher=fetcher;this.discoverNetworkServers=discoverNetworkServers;folder.mkdirs();feeds.mkdirs();found.mkdirs();}
     public void setDiscoveryRanking(String profileId,Ranking ranking){if(profileId==null||!profileId.matches("[a-zA-Z0-9_-]{1,80}"))throw new IllegalArgumentException("Nieprawidłowy profil.");rankingConfig=new RankingConfig(profileId,ranking);}
@@ -157,7 +162,12 @@ public final class CatalogRepository {
             if(!channels.isEmpty())try{PublicHttp.Document doc=feed("streams",new String[]{"https://iptv-org.github.io/api/streams.json","https://raw.githubusercontent.com/iptv-org/api/gh-pages/streams.json"},false,cancelled);List<Station> all=StreamIndex.read(doc,index);List<Station> matches=select(all,selected,query);result.addAll(matches);note("Deep Search / indeks transmisji: "+all.size()+" rozpoznanych adresów; pasuje "+matches.size()+".");}catch(IOException e){PublicHttp.checkCancelled(cancelled);note("Indeks transmisji: "+e.getMessage());}
             progress(progress,"Deep Search 2/3: różne nazwy i strony nadawców…");
             WebCrawler crawler=new WebCrawler(fetcher,this::note,new File(folder,"visits-"+config.profile+".json"),config.ranking,(doc,all,matching)->remember(doc,all.size(),matching),()->historyEpoch(config.profile)==epoch,lock);
-            result.addAll(crawler.search(query,selected,channels,progress,cancelled));result=deduplicate(result);
+            List<Station> published=Collections.emptyList();
+            try {
+                published=BroadcastIndex.match(broadcastIndex.load(fetcher,cancelled),index,selected,query);
+                note("Wikidata • pasujące adresy nadawców: "+published.size());
+            } catch(IOException e){PublicHttp.checkCancelled(cancelled);note("Wikidata: "+e.getMessage());}
+            result.addAll(crawler.search(query,selected,channels,progress,cancelled,published,broadcastTransport==null?fetcher:broadcastTransport));result=deduplicate(result);
             if(config.ranking!=null)config.ranking.reorder(result);
             progress(progress,"Deep Search 3/3: sprawdzam transmisje znalezionych źródeł…");
             new SourceProbe(fetcher,this::note).check(result,progress,cancelled);
@@ -295,11 +305,11 @@ public final class CatalogRepository {
     private static void mergeRequest(Station old,Station next){
         if(next.freshManifest()&&(!old.freshManifest()||next.manifestCheckedAt>old.manifestCheckedAt)){
             // A successful check belongs to the complete HTTP request, not just its URL.
-            old.userAgent=next.userAgent;old.referrer=next.referrer;old.liveManifest=true;old.manifestCheckedAt=next.manifestCheckedAt;
+            old.userAgent=next.userAgent;old.referrer=next.referrer;old.manifestMime=next.manifestMime;old.liveManifest=true;old.manifestCheckedAt=next.manifestCheckedAt;
         }else if(!old.freshManifest()){
             boolean changed=false;if(old.userAgent.isEmpty()&&!next.userAgent.isEmpty()){old.userAgent=next.userAgent;changed=true;}if(old.referrer.isEmpty()&&!next.referrer.isEmpty()){old.referrer=next.referrer;changed=true;}
-            if(changed){old.liveManifest=false;old.manifestCheckedAt=0;}
-            if(next.manifestCheckedAt>old.manifestCheckedAt&&old.userAgent.equals(next.userAgent)&&old.referrer.equals(next.referrer)){old.liveManifest=next.liveManifest;old.manifestCheckedAt=next.manifestCheckedAt;}
+            if(changed){old.liveManifest=false;old.manifestCheckedAt=0;old.manifestMime="";}
+            if(next.manifestCheckedAt>old.manifestCheckedAt&&old.userAgent.equals(next.userAgent)&&old.referrer.equals(next.referrer)){old.liveManifest=next.liveManifest;old.manifestCheckedAt=next.manifestCheckedAt;old.manifestMime=next.manifestMime;}
         }
     }
     static Set<String> cleanCountries(Set<String> countries){Set<String> result=new LinkedHashSet<>();if(countries!=null)for(String code:countries)if(code!=null&&code.toUpperCase(Locale.ROOT).matches("[A-Z]{2}"))result.add(WorldMarkets.canonical(code.toUpperCase(Locale.ROOT)));return result;}

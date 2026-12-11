@@ -4,6 +4,23 @@ using System.Text.Json;
 namespace SwirStreamAI;
 static class WebDiscoveryTests
 {
+    internal static async Task<int> PublicRadio(string report)
+    {
+        const string url="https://somafm.com/groovesalad.pls";
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var scan=await new SourceExplorer().Analyze(url,[],[],deadline.Token);
+        var radios=scan.Candidates.Where(c=>c.Kind==SourceCandidateKind.DirectStream && c.EvidenceUrl==url && c.MediaType=="audio/unknown").ToList();
+        var checks=new List<Health>();
+        foreach(var radio in radios.Take(3))
+        {
+            checks.Add(await StreamProbe.Run(new Station(radio.Title,radio.Url,"Radio",Referrer:url),Path.GetDirectoryName(Path.GetFullPath(report))!,deadline.Token));
+            if(checks[^1].Decoded) break;
+        }
+        bool success=radios.Count>=2 && checks.Any(c=>c.Decoded);
+        File.WriteAllText(report,JsonSerializer.Serialize(new{success,source=url,mirrors=radios.Select(c=>c.Url),checks}));
+        return success?0:1;
+    }
+
     public static int Run(string report, bool network)
     {
         var checks = new List<object>(); bool success = true;
@@ -20,6 +37,21 @@ static class WebDiscoveryTests
             var media = WebDiscovery.MediaUrls(new("https://news.example/live", "<source src='/hls/master.m3u8?token=a&amp;b=c'><script>{\"file\":\"https:\\/\\/cdn.example/live.m3u8?t=1\\u0026x=2\"}</script>", "text/html"));
             Check("Relative, HTML-escaped and JSON-escaped media URLs", media.Contains("https://news.example/hls/master.m3u8?token=a&b=c") && media.Contains("https://cdn.example/live.m3u8?t=1&x=2"), media);
             var station = new Station("News PL", "https://news.example/", "TV", Homepage: "https://news.example/", Country: "PL", ChannelId: "News.pl");
+            const string liveDash = "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011' type='dynamic'><Period/></MPD>";
+            var publisher = new WebDiscovery((u,c) => Task.FromResult(new WebDocument(u,
+                u.Contains("search.example") ? xml : u.Contains("duckduckgo") ? "<div class='no-results'>No results</div>" :
+                u.EndsWith("/tune") ? liveDash : u.EndsWith("/replay") ? liveDash.Replace("dynamic","static") :
+                "<title>News PL</title><meta content='/tune' property='og:video:secure_url'><source src='/replay'><meta property='og:image' content='/poster'>", "text/html")));
+            var indirect = publisher.Search("News PL","TV",["PL"],[station],[],"https://search.example/?q={query}",null,CancellationToken.None).GetAwaiter().GetResult();
+            Check("Extensionless Open Graph live DASH reaches results while VOD and artwork stay out",
+                indirect.Stations.Count==1 && indirect.Stations[0].Url=="https://news.example/tune");
+            var pls = new SourceExplorer((u,c)=>Task.FromResult(new WebDocument(u,u.EndsWith(".pls")?
+                "[playlist]\nTitle2=Radio B\nFile1=https://cdn.example/listen\nFile2=/audio/b.opus\nFile3=https://cdn.example/listen\nFile4=http://127.0.0.1/private":
+                "<html><a href='/station.pls'>Radio</a><a href='/movie.webm'>Video</a></html>","text/html")));
+            var discovered=pls.Analyze("https://news.example/",[],[],CancellationToken.None).GetAwaiter().GetResult();
+            Check("Explorer follows radio PLS, resolves mirrors, drops duplicate/private address and keeps WebM",
+                discovered.Candidates.Count(x=>x.Kind==SourceCandidateKind.DirectStream)==3 &&
+                discovered.Candidates.Any(x=>x.Url=="https://news.example/audio/b.opus" && x.Title=="Radio B" && x.EvidenceUrl.EndsWith(".pls")));
             var other = station with { Name = "Other", Url = "https://other.example/", Country = "DE", ChannelId = "Other.de" };
             Check("Country attribution comes from broadcaster directory", WebDiscovery.Identify(new("News PL live", "https://news.example/live"), [station, other])?.Country == "PL");
             Check("Lookalike domains cannot claim broadcaster identity", WebDiscovery.Identify(new("News PL", "https://news.example.attacker.example/live"), [station]) == null);

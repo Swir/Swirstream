@@ -23,7 +23,9 @@ static class Program
             if (args.Contains("--public-provider-test")) return PublicProviderHandoffTests.Run(report);
             if (args.Contains("--provider-player-test")) return PrivateProviderPlayerTests.Run(report);
             if (args.Contains("--private-epg-test")) return PrivateEpgTests.Run(report).GetAwaiter().GetResult();
+            if (args.Contains("--public-radio-live-test")) return WebDiscoveryTests.PublicRadio(report).GetAwaiter().GetResult();
             if (args.Contains("--web-test")) return WebDiscoveryTests.Run(report, args.Contains("--network"));
+            if (args.Contains("--broadcast-reach-test")) return BroadcastReachTests.Run(report,args.Contains("--network")).GetAwaiter().GetResult();
             if (args.Contains("--deep-web-test")) return DeepWebTests.Run(report);
             if (args.Contains("--deep-identity-test")) return DeepIdentityTests.Run(report);
             if (args.Contains("--local-search-test")) return LocalSearchTests.Run(report, args.Contains("--network"));

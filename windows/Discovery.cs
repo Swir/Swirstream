@@ -97,7 +97,8 @@ public sealed class SmartCatalog
     public Action<FoundPlaylist>? PlaylistFound { get; set; }
     readonly SourceSettings settings;
     readonly Func<string, CancellationToken, Task<(string Body, DateTimeOffset? Modified)>> fetch;
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    static readonly HttpClient Http = new(new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.All })
+        { Timeout = Timeout.InfiniteTimeSpan };
     public SmartCatalog(string folder, SourceSettings? settings = null, Func<string, CancellationToken, Task<(string, DateTimeOffset?)>>? fetch = null)
     {
         Directory.CreateDirectory(folder); cacheFolder = Path.Combine(folder, "catalog-cache"); Directory.CreateDirectory(cacheFolder);
@@ -105,8 +106,10 @@ public sealed class SmartCatalog
     }
     static async Task<(string, DateTimeOffset?)> Fetch(string url, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url); request.Headers.UserAgent.ParseAdd("SwirStreamAI/0.11.0");
-        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct); response.EnsureSuccessStatusCode();
+        using var request = new HttpRequestMessage(HttpMethod.Get, url); request.Headers.UserAgent.ParseAdd("SwirStreamAI/0.12.2 (+https://github.com/Swir/Swirstream)");
+        using var headers = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        headers.CancelAfter(TimeSpan.FromSeconds(request.RequestUri?.Host == "query.wikidata.org" ? 45 : 15));
+        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headers.Token); response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength > 20_000_000) throw new IOException("Katalog przekracza 20 MB.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(20));
         await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token); using var memory = new MemoryStream();
@@ -194,6 +197,9 @@ public sealed class SmartCatalog
         if (results.All(r => r.Detail.StartsWith("BŁĄD:"))) throw new IOException(string.Join("\n", results.Select(r => r.Detail)));
         return new(results.SelectMany(r => r.Stations).DistinctBy(s => (s.Url, s.Country)).Take(20000).ToList(), string.Join("\n", results.Select(r => r.Detail)), results.Where(r => r.DataAt.HasValue).Select(r => r.DataAt).Min());
     }
+    internal Task<SearchResult> PublishedBroadcasts(CancellationToken ct) =>
+        Feed("Wikidata P963", [BroadcastIndex.Endpoint], BroadcastIndex.Parse, false, ct);
+
     public Task<SearchResult> Broadcasters(bool refresh, CancellationToken ct) => Feed("Spis kanałów, aliasów i stron v3", settings.ChannelDirectoryUrls, body => {
         using var doc = JsonDocument.Parse(body);
         if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new JsonException("Nieprawidłowy spis nadawców.");

@@ -29,7 +29,19 @@ final class BroadcasterLinks {
         return SIGNAL.matcher(path).find() || SIGNAL.matcher(address.getHost().split("\\.")[0]).find() ? 1 : 0;
     }
 
-    static List<String> find(PublicHttp.Document doc, boolean embedded) {
+    static List<String> find(PublicHttp.Document doc, boolean embedded) { return find(doc,embedded,null); }
+    static List<String> external(PublicHttp.Document doc,Station channel) { return find(doc,false,channel.name); }
+
+    static boolean hasName(String label,String name) {
+        String normalized=words(name);
+        return normalized.trim().length()>=2 && words(label).contains(normalized);
+    }
+
+    private static String words(String text) {
+        return " "+java.text.Normalizer.normalize(text.toLowerCase(Locale.ROOT).replace('ł','l'),java.text.Normalizer.Form.NFKD)
+                .replaceAll("\\p{M}+","").replaceAll("[^\\p{L}\\p{N}]+"," ").trim()+" ";
+    }
+    private static List<String> find(PublicHttp.Document doc, boolean embedded,String requiredName) {
         Map<String, Integer> scores = new LinkedHashMap<>();
         Matcher tag = TAG.matcher(doc.text);
         Matcher close = CLOSE.matcher(doc.text);
@@ -49,7 +61,10 @@ final class BroadcasterLinks {
             if (!PublicHttp.allowedDocument(url) || PublicHttp.browserOnly(url) || SourcePrivacy.publicCredentials(url)
                     || url.equals(doc.url.split("#", 2)[0])) continue;
             String host = WebCrawler.host(url);
-            if (!embedded && !host.equals(WebCrawler.host(doc.url))) continue;
+            boolean sameHost=host.equals(WebCrawler.host(doc.url));
+            if (requiredName!=null) {
+                if(sameHost || !BroadcastIndex.safeAddress(url))continue;
+            } else if (!embedded && !sameHost && !host.endsWith("."+WebCrawler.host(doc.url))) continue;
             if (embedded && host.matches(".*(?:doubleclick|googleads|adservice|adsystem).*")) continue;
             int score = pathScore(URI.create(url));
             if (score < 0) continue;
@@ -57,11 +72,13 @@ final class BroadcasterLinks {
                 String body = doc.text.substring(tag.end(), close.start());
                 if (!NESTED.matcher(body).find()) label.append(' ').append(M3u.entities(MARKUP.matcher(body).replaceAll(" ")));
             }
-            if (label.length() <= 240 && SIGNAL.matcher(label).find()) score += 2;
+            boolean liveLabel=label.length()<=240 && SIGNAL.matcher(label).find();
+            if(requiredName!=null && (!liveLabel || !hasName(label.toString(),requiredName)))continue;
+            if (liveLabel) score += 2;
             if (score > 0) scores.put(url, Math.max(score, scores.getOrDefault(url, 0)));
         }
         List<String> sorted = new ArrayList<>(scores.keySet());
         sorted.sort((first, second) -> Integer.compare(scores.get(second), scores.get(first)));
-        return new ArrayList<>(sorted.subList(0, Math.min(sorted.size(), embedded ? 2 : 3)));
+        return new ArrayList<>(sorted.subList(0, Math.min(sorted.size(), embedded || requiredName!=null ? 2 : 3)));
     }
 }

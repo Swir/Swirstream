@@ -23,7 +23,7 @@ public class UpdateInstallerTest {
             assertNotNull(install.resolveActivity(ctx.getPackageManager()));
             try(InputStream input=ctx.getContentResolver().openInputStream(uri)){assertEquals('P',input.read());assertEquals('K',input.read());}
             PackageInfo info=ctx.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(),0);
-            assertEquals("0.6.0",info.versionName);
+            assertEquals("0.6.2",info.versionName);
             try{ctx.getContentResolver().openFileDescriptor(uri,"rw");fail("write grant");}catch(SecurityException expected){}
             try{ctx.getContentResolver().openInputStream(uri.buildUpon().appendPath("other.apk").build());fail("extra path");}catch(IllegalArgumentException expected){}
         }finally{apk.delete();}

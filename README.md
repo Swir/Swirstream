@@ -8,8 +8,8 @@ SwirStream AI combines an embedded player, public-source discovery, personal pla
 
 | Platform | Current release |
 | --- | --- |
-| Windows 11 x64 | [SwirStream AI 0.12.0 installer](https://github.com/Swir/Swirstream/releases/download/v0.12.0/SwirStreamAI_0.12.0_Setup_x64.exe) |
-| Android 6 or later | [SwirStream AI 0.6.0 APK](https://github.com/Swir/Swirstream/releases/download/v0.12.0/SwirStreamAI_Android_0.6.0.apk) |
+| Windows 11 x64 | [SwirStream AI 0.12.2 installer](https://github.com/Swir/Swirstream/releases/download/v0.12.2/SwirStreamAI_0.12.2_Setup_x64.exe) |
+| Android 6 or later | [SwirStream AI 0.6.2 APK](https://github.com/Swir/Swirstream/releases/download/v0.12.2/SwirStreamAI_Android_0.6.2.apk) |
 
 First-time Windows Setup downloads and verifies libmpv from its upstream publisher. Start both clients normally to check for future stable versions. You can also select **App updates / Aktualizacje programu**.
 
@@ -17,16 +17,16 @@ Deep Search includes worldwide IPTV-org and Free-TV catalogues, TDTChannels, Kod
 
 The player also supports favourites, history, XMLTV guides, per-profile local ranking and individually configured provider accounts. Windows uses libmpv. Android uses Media3.
 
-[Release notes](docs/releases/v0.12.0.md) · [All releases](https://github.com/Swir/Swirstream/releases) · [Development roadmap](ROADMAP.md)
+[Release notes](docs/releases/v0.12.2.md) · [All releases](https://github.com/Swir/Swirstream/releases) · [Development roadmap](ROADMAP.md)
 
 ## Source layout and builds
 
-The working tree builds Windows 0.12.0 and Android 0.6.0. New installations start with the device region when recognized and use worldwide search otherwise. Existing installations keep their selected countries. Choose **Language / Język** to select English or Polish for the next launch. Both versions use the same country and language index for public TV searches. The saved profile helps choose the broadcaster domain for each search. Playback is verified separately from catalogue discovery.
+The working tree builds Windows 0.12.2 and Android 0.6.2. Deep Search also looks up live broadcast links and broadcaster websites in Wikidata (P963 and P856), checks the selected countries, and follows named live-player links on broadcaster pages. Deep Search reads broadcaster HTML players and Open Graph media links, including live HLS and DASH addresses without filename extensions. In Web Explorer, open a PLS radio playlist to see its individual stream addresses, or select an unprotected media result and press Play. New installations start with the device region when recognized and use worldwide search otherwise. Existing installations keep their selected countries. Choose **Language / Język** to select English or Polish for the next launch. Both versions use the same country and language index for public TV searches. The saved profile helps choose the broadcaster domain for each search. Playback is verified separately from catalogue discovery.
 
 The shared vocabulary lives in `shared/discovery/world-search.tsv`. To refresh it, save the provider's country catalogue and run `python tools/update_search_markets.py countries.json` from the repository root. The tool validates country codes and writes the resource used by both builds. [Provider country catalogue](https://iptv-org.github.io/api/countries.json)
 
 - `windows/` contains the Windows application, models, assets and tests.
-- `android/` contains the Android application, assets and tests. The current version code is 13.
+- `android/` contains the Android application, assets and tests. The current version code is 17.
 - `docs/SOURCE_SNAPSHOT.json` records the application-source checksums for the published v0.9.8 release.
 
 Published binaries are built from frozen application-source inventories. The source archives are checked against those inventories and the corresponding repository files. Root documentation is separate from the application builds. No automatic publishing workflow is installed.

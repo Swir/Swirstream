@@ -84,8 +84,8 @@ final class WebCrawler {
         if(best!=null)return best;Set<String> identities=new HashSet<>();for(Station s:same)identities.add(s.key());return identities.size()==1?same.get(0):null;
     }
     static List<String> media(PublicHttp.Document document){
-        String text=M3u.entities(document.text).replace("\\/","/").replace("\\u0026","&").replace("\\u003d","=").replace("\\u003D","=");List<String> result=new ArrayList<>();
-        for(String pattern:new String[]{"(?:https?://|//)[^\\s<>\"'\\\\]+?\\.(?:m3u8|mpd|mp3|aac)(?:\\?[^\\s<>\"'\\\\]*)?","(?:src|file|url)\\s*[=:]\\s*[\"']([^\"']+\\.(?:m3u8|mpd|mp3|aac)(?:\\?[^\"']*)?)[\"']"}){Matcher m=Pattern.compile(pattern,Pattern.CASE_INSENSITIVE).matcher(text);while(m.find()&&result.size()<12){String candidate=m.groupCount()>0?m.group(1):m.group();String resolved=resolve(document.url,candidate);if(PublicHttp.allowedDocument(resolved)&&!result.contains(resolved))result.add(resolved);}}
+        String text=M3u.entities(document.text).replace("\\/","/").replace("\\u0026","&").replace("\\u003d","=").replace("\\u003D","=");List<String> result=PublishedMedia.playerLinks(document);
+        for(String pattern:new String[]{"(?:https?://|//)[^\\s<>\"'\\\\]+?\\.(?:m3u8|mpd|mp3|aac)(?:\\?[^\\s<>\"'\\\\]*)?(?=$|[\\s<>\"'\\\\#])","(?:src|file|url)\\s*[=:]\\s*[\"']([^\"']+\\.(?:m3u8|mpd|mp3|aac)(?:\\?[^\"']*)?)[\"']"}){Matcher m=Pattern.compile(pattern,Pattern.CASE_INSENSITIVE).matcher(text);while(m.find()&&result.size()<12){String candidate=m.groupCount()>0?m.group(1):m.group();String resolved=PublishedMedia.resolve(document.url,candidate);if(!resolved.isEmpty()&&!result.contains(resolved))result.add(resolved);}}
         return result;
     }
     static String resolve(String base,String relative){try{return new URI(base).resolve(relative).toString();}catch(Exception e){return "";}}
@@ -93,9 +93,45 @@ final class WebCrawler {
         return BroadcasterLinks.find(doc, iframe);
     }
     boolean isLive(String url,AtomicBoolean cancelled,int depth)throws IOException{
-        if(depth>2||url.toLowerCase(Locale.ROOT).matches(".*(?:hlsvod|/vod/|\\.mp4(?:[./?]|$)).*"))return false;PublicHttp.Document doc=fetch(url,cancelled);String body=doc.text.trim().replace("\uFEFF","");
-        if(body.startsWith("#EXTM3U")){if(body.contains("#EXT-X-ENDLIST")||body.contains("#EXT-X-PLAYLIST-TYPE:VOD"))return false;if(body.contains("#EXT-X-STREAM-INF:")){String[] lines=body.split("\\r?\\n");int tried=0;for(int i=0;i<lines.length-1&&tried<3;i++)if(lines[i].startsWith("#EXT-X-STREAM-INF:")){for(int j=i+1;j<lines.length;j++)if(!lines[j].trim().isEmpty()&&!lines[j].trim().startsWith("#")){String child=resolve(doc.url,lines[j].trim());if(PublicHttp.allowedDocument(child)){tried++;try{if(isLive(child,cancelled,depth+1))return true;}catch(IOException e){PublicHttp.checkCancelled(cancelled);}}break;}}return false;}return body.contains("#EXT-X-MEDIA-SEQUENCE:")&&body.contains("#EXTINF:");}
-        return body.matches("(?s)^(?:<\\?xml[^>]*>\\s*)?<MPD\\b[^>]*\\btype\\s*=\\s*[\"']dynamic[\"'].*");
+        if (depth > 2 || url.toLowerCase(Locale.ROOT).matches(".*(?:hlsvod|/vod/|\\.mp4(?:[./?]|$)).*")) return false;
+        return !liveType(fetch(url,cancelled),cancelled,depth).isEmpty();
+    }
+
+    static boolean looksLikeManifest(String body) {
+        return body.startsWith("#EXTM3U") || body.startsWith("<MPD") || body.startsWith("<?xml") && body.contains("<MPD");
+    }
+
+    private String liveType(PublicHttp.Document doc, AtomicBoolean cancelled, int depth) throws IOException {
+        if (doc.url.toLowerCase(Locale.ROOT).matches(".*(?:hlsvod|/vod/|\\.mp4(?:[./?]|$)).*")) return "";
+        String body = doc.text.trim().replaceFirst("^\\uFEFF\\s*", "");
+        if (body.startsWith("#EXTM3U")) {
+            if (body.contains("#EXT-X-ENDLIST") || body.contains("#EXT-X-PLAYLIST-TYPE:VOD")) return "";
+            if (!body.contains("#EXT-X-STREAM-INF:")) {
+                return body.contains("#EXT-X-MEDIA-SEQUENCE:") && body.contains("#EXTINF:") ? Station.HLS : "";
+            }
+            int tried = 0;
+            boolean variant = false;
+            for (String raw : body.split("\\r?\\n")) {
+                String line = raw.trim();
+                if (line.startsWith("#EXT-X-STREAM-INF:")) { variant = true; continue; }
+                if (!variant || line.isEmpty() || line.startsWith("#")) continue;
+                variant = false;
+                String child = PublishedMedia.resolve(doc.url,line);
+                if (child.isEmpty()) continue;
+                try { if (isLive(child,cancelled,depth+1)) return Station.HLS; }
+                catch (IOException error) { PublicHttp.checkCancelled(cancelled); }
+                if (++tried >= 3) break;
+            }
+            return "";
+        }
+        if (!looksLikeManifest(body)) return "";
+        SourceExplorer.validateManifest(body,true);
+        try {
+            XmlPullParser parser = XmlPullParserFactory.newInstance().newPullParser();
+            parser.setInput(new StringReader(body));
+            parser.nextTag();
+            return "dynamic".equals(parser.getAttributeValue(null,"type")) ? Station.DASH : "";
+        } catch (Exception error) { throw new IOException("Nieprawidłowy manifest DASH.",error); }
     }
     static String playlistUrl(String address){
         if(!PublicHttp.allowedDocument(address)||SourcePrivacy.publicCredentials(address))return null;try{URI uri=new URI(address);if(!uri.getPath().toLowerCase(Locale.ROOT).matches(".*\\.m3u8?$"))return null;String host=uri.getHost();if(host.equals("github.com")){String[] p=uri.getPath().split("/");if(p.length<6||!p[3].equals("blob"))return null;StringBuilder out=new StringBuilder("https://raw.githubusercontent.com/").append(p[1]).append('/').append(p[2]);for(int i=4;i<p.length;i++)out.append('/').append(p[i]);return out.toString();}String clean=uri.toASCIIString();int fragment=clean.indexOf('#');return fragment<0?clean:clean.substring(0,fragment);}catch(Exception e){return null;}
@@ -131,9 +167,15 @@ final class WebCrawler {
         List<Station> out=new ArrayList<>();used.clear();int p=0,e=0;while(out.size()<clean.size()){boolean explore=out.size()%4==3;List<Station> source=explore?oldest:clean;int index=explore?e:p;while(index<source.size()&&used.contains(source.get(index).url))index++;if(index>=source.size()){source=explore?clean:oldest;index=0;while(index<source.size()&&used.contains(source.get(index).url))index++;}if(index>=source.size())break;Station s=source.get(index);if(explore)e=index+1;else p=index+1;if(used.add(s.url))out.add(s);}return out;
     }
     List<Station> search(String query,Set<String> countries,List<Station> directory,CatalogRepository.Progress progress,AtomicBoolean cancelled)throws IOException{
+        return search(query,countries,directory,progress,cancelled,Collections.emptyList(),fetcher);
+    }
+
+    List<Station> search(String query,Set<String> countries,List<Station> directory,CatalogRepository.Progress progress,AtomicBoolean cancelled,
+                         List<Station> published,PublicHttp.Fetcher broadcastFetch)throws IOException {
         if(SourceLinkParser.importCandidate(query))throw new IOException("Dane źródła wymagają prywatnego importu. Nie uruchomiono wyszukiwania WWW.");
         query=query.trim();long deadline=System.currentTimeMillis()+DeepSearchPlan.CRAWL_MILLIS;deadlineMillis=deadline;BroadcasterIndex broadcasters=new BroadcasterIndex(directory);List<Station> seeds=new ArrayList<>(),exact=new ArrayList<>();String key=Station.normalizeName(query);
         for(Station s:directory)if((countries.isEmpty()||countries.contains(s.country))&&PublicHttp.allowedDocument(s.url)){boolean same=CatalogRepository.exactName(key,s);if(!key.isEmpty()&&same)exact.add(s);if(query.isEmpty()||M3u.matches(query,s)||Station.normalizeName(s.name).length()>=2&&key.startsWith(Station.normalizeName(s.name)))seeds.add(s);}
+        BroadcasterIndex publishedSites=BroadcastIndex.sites(published);
         List<Station> ranked = ordered(seeds);
         if (countries.size()!=1) ranked = rotateMarkets(ranked);
         if (exact.size()>1) exact = ordered(exact);
@@ -149,11 +191,11 @@ final class WebCrawler {
         long searchDeadline=Math.min(deadline-35000,System.currentTimeMillis()+DeepSearchPlan.SEARCH_MILLIS);boolean bingAvailable=true,duckAvailable=true;int queryIndex=0;
         for(String search:queries){PublicHttp.checkCancelled(cancelled);if(System.currentTimeMillis()>=searchDeadline)break;int useful=0;
             CatalogRepository.progress(progress,"Internet: szukam stron i playlist ("+(++queryIndex)+"/"+queries.size()+")…");
-            if(bingAvailable)try{String endpoint="https://www.bing.com/search?format=rss&q="+URLEncoder.encode(search,"UTF-8");List<Hit> hits=searchResults(fetch(endpoint,cancelled).text);log.write("Bing RSS: "+hits.size()+" stron dla "+search);useful=enqueueHits(hits,query,countries,broadcasters,searchPages,rootUrls,playlistUrls);}
+            if(bingAvailable)try{String endpoint="https://www.bing.com/search?format=rss&q="+URLEncoder.encode(search,"UTF-8");List<Hit> hits=searchResults(fetch(endpoint,cancelled).text);log.write("Bing RSS: "+hits.size()+" stron dla "+search);useful=enqueueHits(hits,query,countries,broadcasters,publishedSites,searchPages,rootUrls,playlistUrls);}
                 catch(IOException e){PublicHttp.checkCancelled(cancelled);bingAvailable=false;log.write("Bing niedostępny: "+e.getMessage()+". Sprawdzam niezależną wyszukiwarkę.");}
             // One independent lookup even when Bing works; additional fallback
             // requests are limited by the same shared 25-second search budget.
-            if(duckAvailable&&(queryIndex==1||!bingAvailable||useful==0)&&System.currentTimeMillis()<searchDeadline)try{String endpoint="https://html.duckduckgo.com/html/?q="+URLEncoder.encode(search,"UTF-8");List<Hit> hits=duckResults(fetch(endpoint,cancelled).text);log.write("DuckDuckGo: "+hits.size()+" stron dla "+search);enqueueHits(hits,query,countries,broadcasters,searchPages,rootUrls,playlistUrls);}
+            if(duckAvailable&&(queryIndex==1||!bingAvailable||useful==0)&&System.currentTimeMillis()<searchDeadline)try{String endpoint="https://html.duckduckgo.com/html/?q="+URLEncoder.encode(search,"UTF-8");List<Hit> hits=duckResults(fetch(endpoint,cancelled).text);log.write("DuckDuckGo: "+hits.size()+" stron dla "+search);enqueueHits(hits,query,countries,broadcasters,publishedSites,searchPages,rootUrls,playlistUrls);}
                 catch(IOException e){PublicHttp.checkCancelled(cancelled);duckAvailable=false;log.write("DuckDuckGo niedostępne: "+e.getMessage()+". Kontynuuję strony nadawców.");}
             if(!bingAvailable&&!duckAvailable)break;
         }
@@ -161,24 +203,48 @@ final class WebCrawler {
         for(String address:playlistUrls){PublicHttp.checkCancelled(cancelled);if(lists++>=4||System.currentTimeMillis()>=playlistDeadline)break;try{CatalogRepository.progress(progress,"Internet: sprawdzam znalezioną publiczną playlistę…");PublicHttp.Document doc=fetch(address,cancelled);if(!CatalogRepository.usable(doc,CatalogRepository.MAX_AGE))throw new IOException("Nieaktualna playlista.");if(playlistIndex==null)playlistIndex=new CatalogRepository.DirectoryIndex(directory);List<Station> all=CatalogRepository.playlist(doc,playlistIndex,"");List<Station> matches=CatalogRepository.select(all,countries,query);result.addAll(matches);playlists.accept(doc,all,matches.size());log.write("Znaleziona playlista: "+all.size()+" adresów; pasuje "+matches.size()+".");}catch(IOException e){PublicHttp.checkCancelled(cancelled);log.write("Znaleziona playlista: "+e.getMessage());}}
         // Specific live pages discovered by either engine precede generic roots.
         List<Page> prioritized=new ArrayList<>(searchPages);Collections.sort(prioritized,(a,b)->Boolean.compare(!DeepSearchPlan.livePage(a.url),!DeepSearchPlan.livePage(b.url)));ArrayDeque<Page> queue=new ArrayDeque<>(prioritized);queue.addAll(homepages);
+        Set<String> publishedRoots=new HashSet<>();
+        if(!published.isEmpty()) {
+            List<Station> rankedPublished=rotateMarkets(ordered(published));
+            ArrayDeque<Page> mixed=new ArrayDeque<>();
+            for(Station station:rankedPublished){
+                if(!publishedRoots.add(station.url))continue;
+                mixed.add(new Page(station.url,station,0));
+                if(!queue.isEmpty())mixed.add(queue.remove());
+                if(publishedRoots.size()>=12)break;
+            }
+            mixed.addAll(queue);queue=mixed;
+        }
         Set<String> visited=new HashSet<>();
         ArrayDeque<Page> livePages = new ArrayDeque<>();
         while((!queue.isEmpty() || !livePages.isEmpty()) && visited.size()<DeepSearchPlan.MAX_PAGES && System.currentTimeMillis()<deadline){
             PublicHttp.checkCancelled(cancelled);
             Page page = !livePages.isEmpty() && (queue.isEmpty() || visited.size()%3!=0) ? livePages.remove() : queue.remove();
             if(!visited.add(page.url))continue;if(page.depth==0)visits.put(page.station.url,System.currentTimeMillis());CatalogRepository.progress(progress,"Internet: analizuję "+host(page.url)+" ("+visited.size()+"/"+DeepSearchPlan.MAX_PAGES+")");
-            try{PublicHttp.Document doc=fetch(page.url,cancelled);List<String> media=media(doc);Matcher titleMatch=Pattern.compile("<title[^>]*>(.*?)</title>",Pattern.CASE_INSENSITIVE|Pattern.DOTALL).matcher(doc.text);String title=titleMatch.find()?M3u.entities(titleMatch.group(1)):"";
-                Station channel=broadcasters.sharedHomepage(page.station.url)?identify(title,doc.url,broadcasters):page.station;
+            try{
+                boolean indexRoot=page.depth==0 && page.station.origin.equals("Wikidata");
+                PublicHttp.Document doc=indexRoot?broadcastFetch.fetch(page.url,cancelled):fetch(page.url,cancelled);
+                PublicHttp.checkCancelled(cancelled);
+                if(indexRoot && page.station.kind.equals("radio") && doc.contentType.startsWith("audio/") && PublishedMedia.binaryMedia(doc.contentType)){
+                    Station radio=copy(page.station);radio.url=doc.url;radio.origin=radio.homepage=page.url;
+                    radio.fetchedAt=doc.fetchedAt;radio.modifiedAt=doc.modifiedAt;result.add(radio);
+                    log.write("Radio WWW: "+host(doc.url)+" • "+doc.contentType+" • dźwięk do sprawdzenia");continue;
+                }
+                boolean directManifest=looksLikeManifest(doc.text.trim().replaceFirst("^\\uFEFF\\s*", ""));List<String> media=directManifest?new ArrayList<>(Collections.singletonList(doc.url)):media(doc);Matcher titleMatch=Pattern.compile("<title[^>]*>(.*?)</title>",Pattern.CASE_INSENSITIVE|Pattern.DOTALL).matcher(doc.text);String title=titleMatch.find()?M3u.entities(titleMatch.group(1)):"";
+                Station channel=page.station;
+                if(broadcasters.sharedHomepage(page.station.url))channel=identify(title,doc.url,broadcasters);
+                else if(publishedSites.sharedHomepage(page.station.url))channel=BroadcastIndex.identify(new Hit(title,doc.url),publishedSites);
                 Matcher tvp=Pattern.compile("^https://vod\\.tvp\\.pl/live,\\d+/[^,]+,(\\d+)").matcher(doc.url);if(tvp.find())try{media.addAll(media(fetch("https://vod.tvp.pl/api/products/"+tvp.group(1)+"/videos/playlist?platform=BROWSER&videoType=LIVE",cancelled)));}catch(IOException e){log.write("Publiczne API nadawcy: "+e.getMessage());}
-                if(channel!=null&&(countries.isEmpty()||countries.contains(channel.country)))for(String address:media){if(System.currentTimeMillis()>deadline)break;try{if(!isLive(address,cancelled,0))continue;Station found=copy(channel);found.url=address;found.origin=found.homepage=doc.url;found.referrer=doc.url;found.fetchedAt=doc.fetchedAt;found.modifiedAt=0;found.liveManifest=true;found.manifestCheckedAt=System.currentTimeMillis();List<String> aliases=new ArrayList<>();Collections.addAll(aliases,found.aliases);aliases.add(title);found.aliases=aliases.toArray(new String[0]);result.add(found);log.write("Manifest live: "+host(address)+"; odtwarzanie jeszcze niepotwierdzone.");}catch(IOException e){PublicHttp.checkCancelled(cancelled);log.write("Manifest: "+e.getMessage());}}
-                if(page.depth<DeepSearchPlan.MAX_DEPTH){for(String link:links(doc,false))livePages.add(new Page(link,page.station,page.depth+1));for(String link:links(doc,true))livePages.add(new Page(link,page.station,page.depth+1));}log.write("Odczyt strony "+host(doc.url)+": "+media.size()+" adresów mediów.");
+                if(channel!=null&&(countries.isEmpty()||countries.contains(channel.country)))for(String address:media){if(System.currentTimeMillis()>deadline)break;try{String type=liveType(directManifest&&address.equals(doc.url)?doc:fetch(address,cancelled),cancelled,0);if(type.isEmpty())continue;Station found=copy(channel);found.url=address;found.manifestMime=type;found.origin=found.homepage=doc.url;found.referrer=doc.url;found.fetchedAt=doc.fetchedAt;found.modifiedAt=0;found.liveManifest=true;found.manifestCheckedAt=System.currentTimeMillis();List<String> aliases=new ArrayList<>();Collections.addAll(aliases,found.aliases);aliases.add(title);found.aliases=aliases.toArray(new String[0]);result.add(found);log.write("Manifest live: "+host(address)+"; odtwarzanie jeszcze niepotwierdzone.");}catch(IOException e){PublicHttp.checkCancelled(cancelled);log.write("Manifest: "+e.getMessage());}}
+                if(page.depth<DeepSearchPlan.MAX_DEPTH){for(String link:links(doc,false))livePages.add(new Page(link,page.station,page.depth+1));for(String link:links(doc,true))livePages.add(new Page(link,page.station,page.depth+1));
+                    if(page.depth==0 && channel!=null)for(String link:BroadcasterLinks.external(doc,channel))livePages.add(new Page(link,channel,page.depth+1));}log.write("Odczyt strony "+host(doc.url)+": "+media.size()+" adresów mediów.");
             }catch(IOException e){PublicHttp.checkCancelled(cancelled);log.write("Strona "+host(page.url)+": "+e.getMessage());}}
         PublicHttp.checkCancelled(cancelled);if(visitsFile!=null)try{JSONObject saved=new JSONObject();List<Map.Entry<String,Long>> entries=new ArrayList<>(visits.entrySet());Collections.sort(entries,(a,b)->Long.compare(b.getValue(),a.getValue()));for(int i=0;i<Math.min(entries.size(),10000);i++)saved.put(entries.get(i).getKey(),entries.get(i).getValue());synchronized(historyLock){if(canSave.allowed())CatalogRepository.writeJson(visitsFile,saved);}}catch(Exception e){log.write("Nie zapisano historii stron tego profilu.");}
         log.write("WWW: odczytano "+visited.size()+" stron; do 60 stron, głębokość 3, orientacyjny budżet 90s. To nie jest przeszukanie całego internetu.");return CatalogRepository.deduplicate(CatalogRepository.select(result,countries,query));
     }
-    private static int enqueueHits(List<Hit> hits,String query,Set<String> countries,BroadcasterIndex broadcasters,ArrayDeque<Page> pages,Set<String> rootUrls,Set<String> playlistUrls){
+    private static int enqueueHits(List<Hit> hits,String query,Set<String> countries,BroadcasterIndex broadcasters,BroadcasterIndex publishedSites,ArrayDeque<Page> pages,Set<String> rootUrls,Set<String> playlistUrls){
         int useful=0;String key=Station.normalizeName(query);
-        for(Hit hit:hits){if(SourcePrivacy.publicCredentials(hit.url))continue;String playlist=playlistUrl(hit.url);if(playlist!=null){if (playlistUrls.add(playlist)) useful++;continue;}Station channel=identify(hit.title,hit.url,broadcasters);if(channel==null||!countries.isEmpty()&&!countries.contains(channel.country))continue;
+        for(Hit hit:hits){if(SourcePrivacy.publicCredentials(hit.url))continue;String playlist=playlistUrl(hit.url);Station channel=identify(hit.title,hit.url,broadcasters);if(channel==null)channel=BroadcastIndex.identify(hit,publishedSites);if(playlist!=null){if (playlistUrls.add(playlist)) useful++;if(channel==null || !SourceExplorerRules.extension(hit.url).equals("m3u8"))continue;}if(channel==null||!countries.isEmpty()&&!countries.contains(channel.country))continue;
             String canonical=Station.normalizeName(channel.name);if(!query.isEmpty()&&!M3u.matches(query,channel)&&!(canonical.length()>=2&&key.startsWith(canonical)))continue;
             if (rootUrls.size() < 30 && rootUrls.add(hit.url)) {
                 pages.add(new Page(hit.url, channel, 0));

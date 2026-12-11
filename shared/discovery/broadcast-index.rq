@@ -1,0 +1,7 @@
+SELECT DISTINCT ?station ?type ?label ?code ?url ?site WHERE {
+  VALUES ?type { wd:Q1616075 wd:Q2001305 wd:Q14350 }
+  ?station wdt:P963 ?url ; wdt:P31 ?type ; rdfs:label ?label .
+  FILTER(LANG(?label) = "en")
+  OPTIONAL { ?station wdt:P856 ?site }
+  OPTIONAL { ?station wdt:P17/wdt:P297 ?code }
+}

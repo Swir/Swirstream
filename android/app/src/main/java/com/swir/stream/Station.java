@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 public final class Station {
     private static final Pattern MARKS=Pattern.compile("\\p{M}+"),LABELS=Pattern.compile("(?:\\(|\\[)\\s*(?:uhd|fhd|hd|sd|4k|\\d{3,4}[pi]|geo-blocked|not 24/7|offline)\\s*(?:\\)|\\])"),QUALITY=Pattern.compile("\\b(?:uhd|fhd|hd|sd|4k|\\d{3,4}[pi])\\b"),OTHER=Pattern.compile("[^\\p{L}\\p{N}+]"),VARIANT_QUALITY=Pattern.compile("(?:uhd|fhd|hd|sd|4k|\\d{3,4}[pi])$");
     public String id="",name="",url="",country="",kind="tv",group="",logo="",tvgId="",userAgent="",referrer="",origin="";
+    static final String HLS = "application/x-mpegURL", DASH = "application/dash+xml";
+    public String manifestMime = "";
     public String homepage="",feed="";
     public String providerId="",providerChannelId="",providerProfileId="";
     /** Resolved playback data lives only in memory, never in profile/catalog JSON. */
@@ -38,7 +40,7 @@ public final class Station {
     public JSONObject toJson(){
         JSONObject value=new JSONObject();try{
             value.put("id",id);value.put("name",name);value.put("url",url);value.put("country",country);value.put("kind",kind);value.put("group",group);value.put("logo",logo);value.put("tvgId",tvgId);value.put("userAgent",userAgent);value.put("referrer",referrer);value.put("origin",origin);value.put("homepage",homepage);value.put("feed",feed);value.put("fetchedAt",fetchedAt);value.put("modifiedAt",modifiedAt);
-            value.put("manifestCheckedAt",manifestCheckedAt);value.put("liveManifest",liveManifest);JSONArray names=new JSONArray();for(String alias:aliases)if(alias!=null)names.put(alias);value.put("aliases",names);
+            value.put("manifestMime", manifestMime);value.put("manifestCheckedAt",manifestCheckedAt);value.put("liveManifest",liveManifest);JSONArray names=new JSONArray();for(String alias:aliases)if(alias!=null)names.put(alias);value.put("aliases",names);
             if(isProvider()){
                 value.put("providerId",providerId);value.put("providerChannelId",providerChannelId);value.put("providerProfileId",providerProfileId);
                 value.put("url",providerReference());value.put("logo","");value.put("homepage","");value.put("userAgent","");value.put("referrer","");
@@ -53,6 +55,8 @@ public final class Station {
             if(!s.providerId.matches("[0-9a-f]{32}")||!s.providerChannelId.matches("[0-9a-f]{64}")||!s.providerProfileId.matches("default|[0-9a-f]{32}"))throw new IllegalArgumentException("Nieprawidłowa referencja źródła");
             s.url=s.providerReference();s.logo=s.homepage=s.userAgent=s.referrer="";
         }
+        String mime = string(value,"manifestMime");
+        if (HLS.equals(mime) || DASH.equals(mime)) s.manifestMime = mime;
         s.manifestCheckedAt=Math.max(0,value.optLong("manifestCheckedAt",0));s.liveManifest=value.optBoolean("liveManifest",false);JSONArray aliases=value.optJSONArray("aliases");if(aliases!=null){s.aliases=new String[Math.min(30,aliases.length())];for(int i=0;i<s.aliases.length;i++)s.aliases[i]=aliases.optString(i,"");}return s;
     }
     static String string(JSONObject value,String key){Object raw=value.opt(key);return raw instanceof String?(String)raw:"";}

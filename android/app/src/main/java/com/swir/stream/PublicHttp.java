@@ -52,11 +52,13 @@ public final class PublicHttp {
         return fetch(original,cancelled,"","");
     }
     private static Document fetch(String original,AtomicBoolean cancelled,String agent,String referrer)throws IOException{
-        String url=original;long deadline=System.currentTimeMillis()+20000;
+        String url=original;
+        boolean broadcastQuery=original.startsWith("https://query.wikidata.org/sparql?");
+        long deadline=System.currentTimeMillis()+(broadcastQuery?45000:20000);
         for(int redirects=0;redirects<5;redirects++){
             checkCancelled(cancelled);if(!allowedDocument(url))throw new IOException("Niepubliczny adres dokumentu.");
             URI uri=URI.create(url);InetAddress[] addresses=InetAddress.getAllByName(uri.getHost());if(addresses.length==0)throw new IOException("Brak adresu serwera.");for(InetAddress address:addresses)if(!publicAddress(address))throw new IOException("Serwer wskazuje sieć prywatną.");
-            HttpURLConnection connection=(HttpURLConnection)new URL(url).openConnection();connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(8000);connection.setReadTimeout(8000);connection.setRequestProperty("User-Agent",agent.isEmpty()?"SwirStreamAndroid/0.2.1 (+public-stream-discovery)":M3u.clean(agent));connection.setRequestProperty("Accept-Encoding","gzip");if(allowedDocument(referrer))connection.setRequestProperty("Referer",referrer);
+            HttpURLConnection connection=(HttpURLConnection)new URL(url).openConnection();connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(8000);connection.setReadTimeout(broadcastQuery?40000:8000);connection.setRequestProperty("User-Agent",agent.isEmpty()?"SwirStreamAndroid/0.6.2 (+https://github.com/Swir/Swirstream)":M3u.clean(agent));connection.setRequestProperty("Accept-Encoding","gzip");if(allowedDocument(referrer))connection.setRequestProperty("Referer",referrer);
             try{
                 int status=connection.getResponseCode();if(status>=300&&status<400){String next=connection.getHeaderField("Location");if(next==null)throw new IOException("Przekierowanie bez adresu.");url=uri.resolve(next).toString();continue;}
                 if(status<200||status>=300)throw new IOException("HTTP "+status);

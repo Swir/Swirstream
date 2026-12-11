@@ -11,7 +11,7 @@ public sealed partial class MainForm
             SourceCandidateKind.PortalCandidate=>PrivateSourceKind.Portal,
             SourceCandidateKind.PublicPlaylist=>PrivateSourceKind.M3u,
             SourceCandidateKind.DirectStream when !candidate.RequiresDrm=>PrivateSourceKind.DirectUrl,
-            SourceCandidateKind.DirectStream when new Uri(candidate.Url).AbsolutePath.EndsWith(".mpd",StringComparison.OrdinalIgnoreCase)=>PrivateSourceKind.ClearKeyDash,
+            SourceCandidateKind.DirectStream when candidate.MediaType=="application/dash+xml" || new Uri(candidate.Url).AbsolutePath.EndsWith(".mpd",StringComparison.OrdinalIgnoreCase)=>PrivateSourceKind.ClearKeyDash,
             _=>throw new InvalidDataException("Nie jest to adres obsługiwanej transmisji. Chroniony HLS wymaga systemu DRM, którego ta wersja Windows nie obsługuje.")
         };
         return new(Guid.NewGuid().ToString("N"),candidate.Title[..Math.Min(80,candidate.Title.Length)],type,candidate.Url,DiscoveredPublic:type==PrivateSourceKind.M3u);
@@ -33,7 +33,7 @@ public sealed partial class MainForm
         var repository=privateSources;string profile=profiles.Index.ActiveId;var saved=new SourceExplorerStore(profiles.Folder(profile));
         string[] countries=store.Data.SelectedCountries.ToArray();var directory=knownChannels.ToArray();var engine=sourceExplorer;
         bool Current()=>!closing&&ReferenceEquals(repository,privateSources)&&profiles.Index.ActiveId==profile;
-        using var lifetime=new CancellationTokenSource();CancellationTokenSource? operation=null;Task? running=null;SourceCandidate? import=null;
+        using var lifetime=new CancellationTokenSource();CancellationTokenSource? operation=null;Task? running=null;SourceCandidate? import=null,preview=null;
         using var dialog=new Form{Text="Eksplorator źródeł • SwirStream AI",ClientSize=new(1100,750),MinimumSize=new(960,710),StartPosition=FormStartPosition.CenterParent,BackColor=Bg,ForeColor=Color.White,Font=Font,Name="source-explorer"};
         dialog.FormClosing+=(_,_)=>{lifetime.Cancel();operation?.Cancel();};
         var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new(18),ColumnCount=1,RowCount=8};foreach(float h in new[]{38f,65f,43f,42f,-1f,170f,43f,45f})layout.RowStyles.Add(new(h<0?SizeType.Percent:SizeType.Absolute,h<0?100:h));
@@ -49,10 +49,15 @@ public sealed partial class MainForm
         var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false};layout.Controls.Add(actions,0,6);
         var message=Label(saved.Notice.Length>0?saved.Notice:"Wpisz temat i wybierz Szukaj źródeł albo wklej publiczny adres do analizy.",9,Muted);message.Name="explorer-status";layout.Controls.Add(message,0,7);
         SourceCandidate? Selected()=>list.SelectedItems.Count==1?list.SelectedItems[0].Tag as SourceCandidate:null;
-        var handoff=Button("Dodaj w programie",()=>{if(Selected() is {} item&&Current()){import=item;dialog.Close();}return Task.CompletedTask;},true,190);handoff.Name="explorer-import";
+        var handoff=Button("Dodaj w programie",()=>{if(Selected() is {} item&&Current()){import=item;dialog.Close();}return Task.CompletedTask;},true,161);handoff.Name="explorer-import";
+        var listen=Button(UiLanguage.T("Odtwórz"),()=>{
+            if(Selected() is { Kind:SourceCandidateKind.DirectStream, RequiresDrm:false } item && Current()) { preview=item;dialog.Close(); }
+            return Task.CompletedTask;
+        },width:100);
+        listen.Name="explorer-play";
         void Describe()
         {
-            var item=Selected();handoff.Enabled=item!=null&&item.Kind!=SourceCandidateKind.ProviderPage&&Current();
+            var item=Selected();listen.Enabled=item is {Kind:SourceCandidateKind.DirectStream, RequiresDrm:false} && Current();handoff.Enabled=item!=null&&item.Kind!=SourceCandidateKind.ProviderPage&&Current();
             handoff.Text=item?.Kind==SourceCandidateKind.PortalCandidate?"Skonfiguruj mój MAC":item?.RequiresDrm==true?"Konfiguracja DRM":"Dodaj w programie";
             if(item==null){detail.Text="Wybierz wynik. Publiczny odczyt nie potwierdza odtwarzania. Zapis jest osobny dla tego profilu.";return;}
             detail.Text=item.Status+"\r\nAdres: "+item.Url+"\r\nZnaleziono na: "+item.EvidenceUrl+"\r\nOdczyt: "+item.CheckedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")+(item.Stale?" • starszy zapis, sprawdź ponownie":"")+"\r\nData dokumentu dostawcy: "+(item.ModifiedAt?.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")??"nie podano")+"\r\nKanały: "+item.ChannelCount+" • dopasowane do krajów: "+item.MatchingChannels+" • kraj: "+(item.Country.Length==0?"nieustalony":item.Country);
@@ -85,12 +90,14 @@ public sealed partial class MainForm
             finally{operation=null;if(!dialog.IsDisposed){start!.Enabled=analyze!.Enabled=Current();cancel.Enabled=false;Describe();}}
         }
         Task Start(bool page,string? supplied=null){running=Scan(page,supplied);return running;}
-        start=Button("Szukaj źródeł",()=>Start(false),width:155);start.Name="explorer-search";analyze=Button("Analizuj stronę / link",()=>Start(true),width:195);analyze.Name="explorer-analyze";
+        start=Button("Szukaj źródeł",()=>Start(false),width:155);start.Name="explorer-search";analyze=Button("Analizuj stronę / link",()=>Start(true),width:169);analyze.Name="explorer-analyze";
         var recheck=Button("Sprawdź ponownie",()=>Selected() is {} item?Start(true,item.Url):Task.CompletedTask,width:175);recheck.Name="explorer-recheck";
-        actions.Controls.AddRange([start,analyze,cancel,handoff,recheck]);
+        actions.Controls.AddRange([start,analyze,cancel,listen,handoff,recheck]);
         query.TextChanged+=(_,_)=>query.UseSystemPasswordChar=SourceExplorerRules.SensitiveText(query.Text)||(XtreamLink.PrivateInput(query.Text)&&!Uri.TryCreate(query.Text.Trim(),UriKind.Absolute,out _));
         kindFilter.SelectedIndexChanged+=(_,_)=>Fill();localFilter.TextChanged+=(_,_)=>Fill();list.SelectedIndexChanged+=(_,_)=>Describe();query.KeyDown+=(_,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Run(()=>Start(false));}};
         dialog.Controls.Add(layout);Fill();dialog.Shown+=(_,_)=>BeginInvoke(()=>privateDialogPreview?.Invoke(dialog));dialog.ShowDialog(this);
-        if(running!=null)await running;if(import!=null&&Current())await ImportExplorerCandidate(import,repository);
+        if(running!=null)await running;
+        if(preview!=null&&Current()) Play(new Station(preview.Title,preview.Url,preview.MediaType?.StartsWith("audio/")==true?"Radio":"Live",Source:"WWW",Homepage:preview.EvidenceUrl,Referrer:preview.Url==preview.EvidenceUrl?"":preview.EvidenceUrl,Country:preview.Country));
+        if(import!=null&&Current())await ImportExplorerCandidate(import,repository);
     }
 }

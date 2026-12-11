@@ -194,8 +194,9 @@ public sealed partial class MainForm
             }));
             if (useWeb) jobs.Add(new("Strony nadawców", async token =>
             {
-                var more = await new WebDiscovery().Search(webQuery, searchMode, parsed.Codes, directory, catalogSnapshot, smartCatalog.WebSearchTemplate, Progress, token, deep ? WebSearchPlan.Deep : WebSearchPlan.Normal, coverage, prioritySnapshot);
-                return new("Strony nadawców", more.Stations, Notes(more));
+                var published = deep ? await Safe(()=>smartCatalog.PublishedBroadcasts(token),"Wikidata") : new SearchResult([], "");
+                var more = await new WebDiscovery().Search(webQuery, searchMode, parsed.Codes, directory, catalogSnapshot, smartCatalog.WebSearchTemplate, Progress, token, deep ? WebSearchPlan.Deep : WebSearchPlan.Normal, coverage, prioritySnapshot, published.Stations);
+                return new("Strony nadawców", more.Stations, published.Detail+"\n"+Notes(more));
             }));
             if (useLists) jobs.Add(new("Publiczne IPTV", async token =>
             {

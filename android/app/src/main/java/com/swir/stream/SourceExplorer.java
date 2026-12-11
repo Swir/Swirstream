@@ -36,7 +36,7 @@ final class SourceExplorer {
     Scan search(String query,Set<String> countries,CatalogRepository.Progress progress,AtomicBoolean cancel)throws IOException{
         String clean=query==null?"":query.trim();if(clean.length()<2||clean.length()>160||SourceLinkParser.importCandidate(clean)||SourceExplorerRules.privateText(clean)||credentialIndex(clean))throw new IOException("Wpisz nazwę nadawcy, kanału lub temat, bez adresów, MAC i danych kont.");
         String area="";if(countries!=null&&!countries.isEmpty()){List<String> codes=new ArrayList<>();for(String country:countries)if(country.matches("[A-Z]{2}")&&codes.size()<12)codes.add(country);Collections.sort(codes);area=" "+String.join(" ",codes);}
-        String[] queries={clean+area+" official live TV",clean+area+" public M3U playlist",clean+area+" Ministra Stalker portal provider",clean+area+" television watch live"};
+        String[] queries={clean+area+" official live TV",clean+area+" public radio TV playlist M3U PLS",clean+area+" Ministra Stalker portal provider",clean+area+" television watch live"};
         ArrayDeque<Page> pending=new ArrayDeque<>();List<String> notes=new ArrayList<>();int requests=0,failed=0,successful=0;long deadline=System.currentTimeMillis()+BUDGET_MILLIS;boolean bing=true,duck=true;
         for(int i=0;i<MAX_QUERIES&&i<queries.length&&System.currentTimeMillis()<deadline-20000;i++){
             PublicHttp.checkCancelled(cancel);if(progress!=null)progress.update("Eksplorator: publiczne wyniki WWW "+(i+1)+"/"+MAX_QUERIES+"…");List<WebCrawler.Hit> hits=new ArrayList<>();
@@ -52,22 +52,42 @@ final class SourceExplorer {
         Map<String,SourceCandidate> results=new LinkedHashMap<>();Set<String> visited=new HashSet<>();int pages=0,successful=0;
         while(!pending.isEmpty()&&pages<MAX_PAGES&&results.size()<MAX_RESULTS&&System.currentTimeMillis()<deadline){
             PublicHttp.checkCancelled(cancel);Page page=pending.removeFirst();String url;try{url=SourceExplorerHttp.allowed(page.url);}catch(IOException blocked){continue;}if(!visited.add(url))continue;
-            String extension=SourceExplorerRules.extension(url);if(extension.matches("mp4|mp3|aac")){put(results,new SourceCandidate(url,page.title,page.evidence,SourceExplorerRules.Kind.DirectStream,"Link do materiału — obrazu/dźwięku jeszcze nie sprawdzono",System.currentTimeMillis(),0,0,0,false));successful++;continue;}
+            if(PublishedMedia.directFile(url)){put(results,new SourceCandidate(url,page.title,page.evidence,SourceExplorerRules.Kind.DirectStream,"Link do materiału — obrazu/dźwięku jeszcze nie sprawdzono",System.currentTimeMillis(),0,0,0,false,PublishedMedia.fileKind(url)));successful++;continue;}
             pages++;requests++;if(progress!=null)progress.update("Eksplorator: analizuję publiczną stronę "+pages+"/"+MAX_PAGES+" • "+host(url));
             try{
                 PublicHttp.Document document=fetcher.fetch(url,cancel);PublicHttp.checkCancelled(cancel);String actual=SourceExplorerHttp.allowed(document.url);String body=document.text.trim().replace("\uFEFF","");String title=SourceExplorerRules.title(document.text,page.title);long found=System.currentTimeMillis();
                 if(document.modifiedAt<0||document.modifiedAt>System.currentTimeMillis()+600000||document.fetchedAt<=0||document.fetchedAt>System.currentTimeMillis()+60000)throw new IOException("Nieprawidłowa data dokumentu.");
+                if (PublishedMedia.binaryMedia(document.contentType)) {
+                    put(results,new SourceCandidate(actual,title,page.evidence,SourceExplorerRules.Kind.DirectStream,
+                        "Serwer podaje format "+document.contentType+". Odtwarzanie do sprawdzenia.",found,document.fetchedAt,document.modifiedAt,0,false,document.contentType));
+                    successful++;
+                    continue;
+                }
+                if (body.regionMatches(true,0,"[playlist]",0,10)) {
+                    for (WebCrawler.Hit hit : PublishedMedia.plsEntries(document)) {
+                        if (results.size() >= MAX_RESULTS) break;
+                        put(results,new SourceCandidate(hit.url,hit.title,actual,SourceExplorerRules.Kind.DirectStream,
+                            "Adres z playlisty radiowej PLS. Odtwarzanie do sprawdzenia.",found,0,0,0,false,"audio/unknown"));
+                    }
+                    successful++;
+                    continue;
+                }
                 if(body.startsWith("#EXTM3U")||body.startsWith("#EXTINF:")){
-                    if(M3u.isHls(body)){validateManifest(body,false);successful++;boolean drm=SourceExplorerRules.protectedManifest(body);put(results,new SourceCandidate(actual,title,page.evidence,SourceExplorerRules.Kind.DirectStream,drm?"Manifest wskazuje DRM — potrzebna własna licencja":"Odczytano HLS — odtwarzanie niepotwierdzone",found,document.fetchedAt,document.modifiedAt,0,drm));}
+                    if(M3u.isHls(body)){validateManifest(body,false);successful++;boolean drm=SourceExplorerRules.protectedManifest(body);put(results,new SourceCandidate(actual,title,page.evidence,SourceExplorerRules.Kind.DirectStream,drm?"Manifest wskazuje DRM — potrzebna własna licencja":"Odczytano HLS — odtwarzanie niepotwierdzone",found,document.fetchedAt,document.modifiedAt,0,drm,Station.HLS));}
                     else{if(!CatalogRepository.usable(document,CatalogRepository.MAX_AGE))throw new IOException("Playlista ma dane starsze niż 7 dni lub datę z przyszłości.");SourcePrivacy.CleanPlaylist clean=SourcePrivacy.sanitizePublicPlaylist(actual,body);List<Station> stations=M3u.parse(clean.text,actual);int count=stations.size();if(count>0){successful++;put(results,new SourceCandidate(actual,title,page.evidence,SourceExplorerRules.Kind.PublicPlaylist,"Odczytano playlistę; "+count+" adresów"+(clean.removedEntries>0?"; pominięto wpisy z danymi kont":""),found,document.fetchedAt,document.modifiedAt,count,false));}else notes.add("Playlista bez publicznych kanałów; pominięto wynik.");}
                     continue;
                 }
-                if(SourceExplorerRules.extension(actual).equals("mpd")||document.contentType.contains("dash+xml")||body.matches("(?s)^(?:<\\?xml[^>]*>\\s*)?<MPD\\b.*")){validateManifest(body,true);successful++;boolean drm=SourceExplorerRules.protectedManifest(body);put(results,new SourceCandidate(actual,title,page.evidence,SourceExplorerRules.Kind.DirectStream,drm?"Manifest wskazuje DRM — potrzebna własna licencja":"Odczytano DASH — odtwarzanie niepotwierdzone",found,document.fetchedAt,document.modifiedAt,0,drm));continue;}
+                if(SourceExplorerRules.extension(actual).equals("mpd")||document.contentType.contains("dash+xml")||body.matches("(?s)^(?:<\\?xml[^>]*>\\s*)?<MPD\\b.*")){validateManifest(body,true);successful++;boolean drm=SourceExplorerRules.protectedManifest(body);put(results,new SourceCandidate(actual,title,page.evidence,SourceExplorerRules.Kind.DirectStream,drm?"Manifest wskazuje DRM — potrzebna własna licencja":"Odczytano DASH — odtwarzanie niepotwierdzone",found,document.fetchedAt,document.modifiedAt,0,drm,Station.DASH));continue;}
                 if(!document.contentType.contains("html")&&!body.toLowerCase(Locale.ROOT).contains("<html")&&!body.toLowerCase(Locale.ROOT).contains("<!doctype html")){notes.add("Dokument nie jest rozpoznaną stroną, playlistą ani manifestem.");continue;}
                 if(SourceExplorerRules.privateText(visibleText(document.text))||credentialIndex(visibleText(document.text)))throw new IOException("Pominięto stronę zawierającą dane kont.");successful++;boolean portal=SourceExplorerRules.portalFingerprint(actual,document.text);put(results,new SourceCandidate(actual,title,page.evidence,portal?SourceExplorerRules.Kind.PortalCandidate:SourceExplorerRules.Kind.ProviderPage,portal?"Rozpoznano stronę portalu — wymaga własnego zarejestrowanego MAC":"Strona / informacje — nie potwierdzono transmisji",found,document.fetchedAt,document.modifiedAt,0,false));
                 if(portal)continue;
-                if(page.depth<MAX_DEPTH){List<String> links=SourceExplorerRules.links(actual,document.text);for(String link:links){if(visited.contains(link)||SourceExplorerRules.preferredLink(link)||pending.size()>=40)continue;boolean relevant=link.toLowerCase(Locale.ROOT).matches(".*(?:live|stream|player|television|telewiz|na-zywo|na_zywo|watch|portal).*");if(host(link).equals(host(actual))&&relevant)pending.addLast(new Page(link,title,actual,page.depth+1));}
-                    for(int i=links.size()-1;i>=0;i--){String link=links.get(i);if(!visited.contains(link)&&SourceExplorerRules.preferredLink(link)){if(pending.size()>=40)pending.removeLast();pending.addFirst(new Page(link,title,actual,page.depth+1));}}
+                if(page.depth<MAX_DEPTH){
+                    List<String> explicit=PublishedMedia.playerLinks(document);
+                    List<String> links=SourceExplorerRules.links(actual,document.text);
+                    links.removeAll(explicit);
+                    links.addAll(0,explicit);
+                    for(String link:links){if(visited.contains(link)||explicit.contains(link)||SourceExplorerRules.preferredLink(link)||pending.size()>=40)continue;boolean relevant=link.toLowerCase(Locale.ROOT).matches(".*(?:live|stream|player|television|telewiz|na-zywo|na_zywo|watch|portal).*");if(host(link).equals(host(actual))&&relevant)pending.addLast(new Page(link,title,actual,page.depth+1));}
+                    for(int i=links.size()-1;i>=0;i--){String link=links.get(i);if(!visited.contains(link)&&(explicit.contains(link)||SourceExplorerRules.preferredLink(link))){if(pending.size()>=40)pending.removeLast();pending.addFirst(new Page(link,title,actual,page.depth+1));}}
                 }
             }catch(IOException error){PublicHttp.checkCancelled(cancel);failed++;notes.add("Strona "+host(url)+": "+safeError(error));put(results,new SourceCandidate(url,page.title,page.evidence,SourceExplorerRules.Kind.ProviderPage,"Nie zweryfikowano strony — brak dostępu lub błąd pobierania",System.currentTimeMillis(),0,0,0,false));}
         }

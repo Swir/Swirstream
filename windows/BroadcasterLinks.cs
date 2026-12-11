@@ -21,7 +21,19 @@ internal static class BroadcasterLinks
         return Signal.IsMatch(Uri.UnescapeDataString(path)) || Signal.IsMatch(address.Host.Split('.')[0]) ? 1 : 0;
     }
 
-    internal static List<string> Find(WebDocument doc, bool embedded, int limit, Func<string, bool> inScope)
+    internal static bool HasName(string label,string name)
+    {
+        string Words(string text)=>" "+Regex.Replace(TextTools.Normalize(text),@"[^\p{L}\p{N}]+"," ").Trim()+" ";
+        string normalized=Words(name);
+        return normalized.Trim().Length>=2 && Words(label).Contains(normalized,StringComparison.Ordinal);
+    }
+    internal static List<string> External(WebDocument doc,Station station)
+    {
+        string host=new Uri(doc.Url).Host;
+        return Find(doc,false,2,url=>new Uri(url).Host!=host && BroadcastIndex.SafeAddress(url),station.Name);
+    }
+
+    internal static List<string> Find(WebDocument doc, bool embedded, int limit, Func<string, bool> inScope,string? requiredName=null)
     {
         var origin = new Uri(doc.Url);
         var ranks = new Dictionary<string, int>();
@@ -53,7 +65,9 @@ internal static class BroadcasterLinks
                         label += " " + WebUtility.HtmlDecode(Regex.Replace(body, "<[^>]*>", " "));
                 }
             }
-            if (label.Length <= 240 && Signal.IsMatch(label)) score += 2;
+            bool liveLabel=label.Length<=240 && Signal.IsMatch(label);
+            if (requiredName!=null && (!liveLabel || !HasName(label,requiredName))) continue;
+            if (liveLabel) score += 2;
             if (score > 0) ranks[url] = Math.Max(score, ranks.GetValueOrDefault(url));
         }
         return ranks.OrderByDescending(pair => pair.Value).Take(limit).Select(pair => pair.Key).ToList();

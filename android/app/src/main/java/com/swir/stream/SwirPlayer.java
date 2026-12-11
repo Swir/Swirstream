@@ -81,6 +81,7 @@ public final class SwirPlayer implements AutoCloseable {
                 .setUserAgent(clean(station.userAgent).isEmpty()?"SwirStreamAndroid/0.3.0":clean(station.userAgent)).setDefaultRequestProperties(headers);
         androidx.media3.datasource.DataSource.Factory data=station.isProvider()||!station.drmScheme.isEmpty()?network:new DefaultDataSource.Factory(context.getApplicationContext(),network);
         MediaItem.Builder item=new MediaItem.Builder().setUri(station.url);
+        if (!station.manifestMime.isEmpty()) item.setMimeType(station.manifestMime);
         DefaultMediaSourceFactory sources=new DefaultMediaSourceFactory(data);
         if(!station.drmScheme.isEmpty()){
             java.util.UUID uuid=drmUuid(station.drmScheme);
